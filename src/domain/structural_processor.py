@@ -409,6 +409,73 @@ class StructuralProcessor:
             translated.append((x1 + dx, y1 + dy, z1, x2 + dx, y2 + dy, z2))
         entity.segments = translated
 
+    @staticmethod
+    def _snap_horizontal_ends_to_montantes(
+        elem: dict, montantes: list[dict], max_dist: float, tol_z: float
+    ) -> None:
+        """Mueve cada extremo XY de un dintel/alfeizar al montante más cercano que lo enmarca.
+
+        Candidato: cualquier montante cuyo rango Z original cubra la cota del elemento
+        (con holgura tol_z, p.ej. jack studs que mueren bajo el dintel). Se prefieren los
+        que lo cubren estrictamente (atraviesan la cota) frente a los que solo llegan a ella.
+        """
+        z = elem['start'][2]
+        taken = None
+        for key in ('start', 'end'):
+            px, py = elem[key][0], elem[key][1]
+            best = None
+            best_score = float('inf')
+            for m in montantes:
+                if m is taken:
+                    continue
+                mz_min = min(m['start'][2], m['end'][2])
+                mz_max = max(m['start'][2], m['end'][2])
+                if not (mz_min - tol_z <= z <= mz_max + tol_z):
+                    continue
+                mx = (m['start'][0] + m['end'][0]) / 2.0
+                my = (m['start'][1] + m['end'][1]) / 2.0
+                dist = math.hypot(mx - px, my - py)
+                if dist > max_dist:
+                    continue
+                score = dist if mz_min < z < mz_max else dist + tol_z / 2.0
+                if score < best_score:
+                    best_score = score
+                    best = (mx, my, m)
+            if best:
+                elem[key][0], elem[key][1] = best[0], best[1]
+                taken = best[2]
+
+    @staticmethod
+    def _nearest_horizontal_z(
+        mx: float,
+        my: float,
+        z: float,
+        horizontals: list[tuple[float, dict]],
+        below: bool | None,
+        max_gap: float,
+        span_tol: float = 50.0,
+    ) -> float | None:
+        """Cota del elemento horizontal más próximo a un extremo de montante.
+
+        Solo cuentan elementos cuyo tramo en planta contiene el montante (span_tol).
+        below=True busca bajo el extremo, False encima, None en ambos sentidos.
+        """
+        best_z = None
+        best_dz = float('inf')
+        for hz, h in horizontals:
+            if below is True and hz > z + 1.0:
+                continue
+            if below is False and hz < z - 1.0:
+                continue
+            dz = abs(hz - z)
+            if dz > max_gap or dz >= best_dz:
+                continue
+            if point_to_segment_distance_xy(mx, my, h['start'][0], h['start'][1], h['end'][0], h['end'][1]) > span_tol:
+                continue
+            best_dz = dz
+            best_z = hz
+        return best_z
+
     def _cluster_z_levels(self, values: list[float], tol_z: float) -> list[float]:
         if not values:
             return []
@@ -1502,35 +1569,25 @@ class StructuralProcessor:
             d_z = p['z_bottom']
             p_mid_xy = ((p['start_xy'][0] + p['end_xy'][0])/2.0, (p['start_xy'][1] + p['end_xy'][1])/2.0)
             
-            # Check panel above
-            best_above = None
+            # Search the closest panel above/below on the same wall line. A second, wider
+            # pass (2x XY tolerance) catches walls offset between storeys (e.g. LT083 ground
+            # floor panels 165 mm inside the upper ones), so they are classified by their real
+            # Z gap instead of falling back to the "isolated" default.
             min_dist_above = float('inf')
-            for other in panels:
-                if other['id'] == p_idx:
-                    continue
-                if other['z_bottom'] <= t_z:
-                    continue
-                dist = point_to_segment_distance_xy(p_mid_xy[0], p_mid_xy[1], other['start_xy'][0], other['start_xy'][1], other['end_xy'][0], other['end_xy'][1])
-                if dist <= tol_xy_proximity:
-                    z_dist = other['z_bottom'] - t_z
-                    if z_dist < min_dist_above:
-                        min_dist_above = z_dist
-                        best_above = other
-
-            # Check panel below (only for top-most panels that have no panel above)
-            best_below = None
             min_dist_below = float('inf')
-            for other in panels:
-                if other['id'] == p_idx:
-                    continue
-                if other['z_top'] >= d_z:
-                    continue
-                dist = point_to_segment_distance_xy(p_mid_xy[0], p_mid_xy[1], other['start_xy'][0], other['start_xy'][1], other['end_xy'][0], other['end_xy'][1])
-                if dist <= tol_xy_proximity:
-                    z_dist = d_z - other['z_top']
-                    if z_dist < min_dist_below:
-                        min_dist_below = z_dist
-                        best_below = other
+            for xy_tol in (tol_xy_proximity, tol_xy_proximity * 2.0):
+                for other in panels:
+                    if other['id'] == p_idx:
+                        continue
+                    dist = point_to_segment_distance_xy(p_mid_xy[0], p_mid_xy[1], other['start_xy'][0], other['start_xy'][1], other['end_xy'][0], other['end_xy'][1])
+                    if dist > xy_tol:
+                        continue
+                    if other['z_bottom'] > t_z:
+                        min_dist_above = min(min_dist_above, other['z_bottom'] - t_z)
+                    if other['z_top'] < d_z:
+                        min_dist_below = min(min_dist_below, d_z - other['z_top'])
+                if min_dist_above != float('inf') or min_dist_below != float('inf'):
+                    break
 
             if min_dist_above != float('inf'):
                 is_pasante = min_dist_above <= 150.0
@@ -1610,10 +1667,13 @@ class StructuralProcessor:
                         min_de = de
                         best_e = (mx, my, m)
                         
-                # If either endpoint didn't find a close stud in this panel, search all montantes
+                # If either endpoint didn't find a close stud in this panel, search the remaining
+                # montantes, but never those of a different panel name.
                 if min_ds > tol_xy_proximity * 2 or min_de > tol_xy_proximity * 2 or (best_s and best_e and best_s[2]['handle'] == best_e[2]['handle']):
                     for m in montantes:
                         if m in associated:
+                            continue
+                        if p_pid and m.get('panel_id') and m.get('panel_id') != p_pid:
                             continue
                         mz_min, mz_max = min(m['start'][2], m['end'][2]), max(m['start'][2], m['end'][2])
                         if mz_min - 50.0 <= cz <= mz_max + 50.0:
@@ -1752,74 +1812,17 @@ class StructuralProcessor:
                 panel['start_xy_trimmed'] = left_xy
                 panel['end_xy_trimmed'] = right_xy
 
-            # Extend dinteles and alfeizares and save with correct layer name suffix
+            # Extend dinteles and alfeizares to the stud that actually frames each end.
+            # Any montante of the panel (full-height or short jamb/jack stud) whose original
+            # Z range covers the element height is a candidate, so stacked or offset openings
+            # (8 m panels) connect to their real jambs instead of a distant full-height stud.
             for d in panel_dinteles:
-                d_start_xy = (d['start'][0], d['start'][1])
-                d_end_xy = (d['end'][0], d['end'][1])
-                
-                best_start_m = None
-                min_ds = float('inf')
-                best_end_m = None
-                min_de = float('inf')
-                
-                for hm in hueco_montantes:
-                    hm_xy = ((hm['start'][0] + hm['end'][0]) / 2.0,
-                             (hm['start'][1] + hm['end'][1]) / 2.0)
-                    
-                    ds = math.hypot(hm_xy[0] - d_start_xy[0], hm_xy[1] - d_start_xy[1])
-                    de = math.hypot(hm_xy[0] - d_end_xy[0], hm_xy[1] - d_end_xy[1])
-                    
-                    if ds < min_ds and ds <= tol_hueco_xy * 2:
-                        min_ds = ds
-                        best_start_m = hm
-                    if de < min_de and de <= tol_hueco_xy * 2:
-                        min_de = de
-                        best_end_m = hm
-                        
-                if best_start_m:
-                    hm_xy = ((best_start_m['start'][0] + best_start_m['end'][0]) / 2.0,
-                             (best_start_m['start'][1] + best_start_m['end'][1]) / 2.0)
-                    d['start'][0], d['start'][1] = hm_xy[0], hm_xy[1]
-                if best_end_m:
-                    hm_xy = ((best_end_m['start'][0] + best_end_m['end'][0]) / 2.0,
-                             (best_end_m['start'][1] + best_end_m['end'][1]) / 2.0)
-                    d['end'][0], d['end'][1] = hm_xy[0], hm_xy[1]
-                
+                self._snap_horizontal_ends_to_montantes(d, associated, tol_hueco_xy * 2, tol_z_plate)
                 d['entity'].layer = f"DINTEL{pid_suffix}{suffix}"
                 d['entity'].segments = [(d['start'][0], d['start'][1], d['start'][2], d['end'][0], d['end'][1], d['end'][2])]
 
             for a in panel_alfeizares:
-                a_start_xy = (a['start'][0], a['start'][1])
-                a_end_xy = (a['end'][0], a['end'][1])
-                
-                best_start_m = None
-                min_ds = float('inf')
-                best_end_m = None
-                min_de = float('inf')
-                
-                for hm in hueco_montantes:
-                    hm_xy = ((hm['start'][0] + hm['end'][0]) / 2.0,
-                             (hm['start'][1] + hm['end'][1]) / 2.0)
-                    
-                    ds = math.hypot(hm_xy[0] - a_start_xy[0], hm_xy[1] - a_start_xy[1])
-                    de = math.hypot(hm_xy[0] - a_end_xy[0], hm_xy[1] - a_end_xy[1])
-                    
-                    if ds < min_ds and ds <= tol_hueco_xy * 2:
-                        min_ds = ds
-                        best_start_m = hm
-                    if de < min_de and de <= tol_hueco_xy * 2:
-                        min_de = de
-                        best_end_m = hm
-                        
-                if best_start_m:
-                    hm_xy = ((best_start_m['start'][0] + best_start_m['end'][0]) / 2.0,
-                             (best_start_m['start'][1] + best_start_m['end'][1]) / 2.0)
-                    a['start'][0], a['start'][1] = hm_xy[0], hm_xy[1]
-                if best_end_m:
-                    hm_xy = ((best_end_m['start'][0] + best_end_m['end'][0]) / 2.0,
-                             (best_end_m['start'][1] + best_end_m['end'][1]) / 2.0)
-                    a['end'][0], a['end'][1] = hm_xy[0], hm_xy[1]
-                
+                self._snap_horizontal_ends_to_montantes(a, associated, tol_hueco_xy * 2, tol_z_plate)
                 a['entity'].layer = f"ALFEIZAR{pid_suffix}{suffix}"
                 a['entity'].segments = [(a['start'][0], a['start'][1], a['start'][2], a['end'][0], a['end'][1], a['end'][2])]
 
@@ -1863,117 +1866,30 @@ class StructuralProcessor:
                 m['start'][2] = z_bottom
                 m['end'][2] = z_top
                 
-            # Snapped short montantes vertically
+            # Snapped short montantes vertically. Single rule, restricted to this panel's own
+            # members (same panel name): each end goes to the nearest horizontal member of the
+            # panel (durmiente, testero, dintel, alfeizar) whose span contains the stud, at any
+            # distance. Durmiente/testero always cover the stud, so no end is left floating.
+            # Cadenetas are excluded on purpose: they are the last link in the chain and always
+            # run between montantes, never support a montante end. Capialzados are not
+            # structural and are ignored.
+            horizontals = [(z_bottom, d_data), (z_top, t_data)]
+            for h in panel_dinteles + panel_alfeizares:
+                horizontals.append((h['start'][2], h))
+
             for m in short_montantes:
                 classified[m['handle']] = "MONTANTES CORTOS"
                 mx = (m['start'][0] + m['end'][0]) / 2.0
                 my = (m['start'][1] + m['end'][1]) / 2.0
-                m_z_mid = (m['start'][2] + m['end'][2]) / 2.0
-                
-                if m_z_mid < (z_bottom + z_top) / 2.0:
-                    m['start'][2] = z_bottom
-                    best_a = None
-                    min_dz = float('inf')
-                    for a in panel_alfeizares:
-                        dist = point_to_segment_distance_xy(mx, my, a['start'][0], a['start'][1], a['end'][0], a['end'][1])
-                        if dist <= tol_xy_proximity:
-                            dz = abs(a['start'][2] - m['end'][2])
-                            if dz < min_dz:
-                                min_dz = dz
-                                best_a = a
-                    if best_a and min_dz <= 500.0:
-                        m['end'][2] = best_a['start'][2]
-                else:
-                    m['end'][2] = z_top
-                    best_d = None
-                    min_dz = float('inf')
-                    for d in panel_dinteles:
-                        dist = point_to_segment_distance_xy(mx, my, d['start'][0], d['start'][1], d['end'][0], d['end'][1])
-                        if dist <= tol_xy_proximity:
-                            min_x = min(d['start'][0], d['end'][0])
-                            max_x = max(d['start'][0], d['end'][0])
-                            if min_x - 10 <= mx <= max_x + 10:
-                                dz = abs(d['start'][2] - m['start'][2])
-                                if dz < min_dz:
-                                    min_dz = dz
-                                    best_d = d
-                    if best_d and min_dz <= 500.0:
-                        m['start'][2] = best_d['start'][2]
+                lo, hi = (m['start'], m['end']) if m['start'][2] <= m['end'][2] else (m['end'], m['start'])
 
-        # STEP 1.5: Facade Ends Demoted to MONTANTES SIMPLES (isolated union studs, tol = 200mm)
-        demoted_count = 0
-        for idx, studs in list(union_studs_per_panel.items()):
-            p = panels[idx]
-            for side in ['left', 'right']:
-                m = studs[side]
-                if not m:
-                    continue
-                mx = (m['start'][0] + m['end'][0]) / 2.0
-                my = (m['start'][1] + m['end'][1]) / 2.0
-                
-                has_neighbor = False
-                for other_idx, other_studs in union_studs_per_panel.items():
-                    if other_idx == idx:
-                        continue
-                    other_p = panels[other_idx]
-                    
-                    # Check same Z level (within 200mm)
-                    if abs(p['z_top'] - other_p['z_top']) > 200.0:
-                        continue
-                        
-                    for other_side in ['left', 'right']:
-                        other_m = other_studs[other_side]
-                        if not other_m:
-                            continue
-                        omx = (other_m['start'][0] + other_m['end'][0]) / 2.0
-                        omy = (other_m['start'][1] + other_m['end'][1]) / 2.0
-                        
-                        if math.hypot(mx - omx, my - omy) <= tol_extremo_fachada:
-                            has_neighbor = True
-                            break
-                    if has_neighbor:
-                        break
-                        
-                if not has_neighbor:
-                    classified[m['handle']] = "MONTANTES SIMPLES"
-                    demoted_count += 1
+                z_low = self._nearest_horizontal_z(mx, my, lo[2], horizontals, below=True, max_gap=float('inf'))
+                z_high = self._nearest_horizontal_z(mx, my, hi[2], horizontals, below=False, max_gap=float('inf'))
+                lo[2] = z_low if z_low is not None else z_bottom
+                hi[2] = z_high if z_high is not None else z_top
 
-        # STEP 2: Corner Promoted to MONTANTES ESQUINA
-        corner_count = 0
-        for i in range(len(panels)):
-            for j in range(i + 1, len(panels)):
-                p_a = panels[i]
-                p_b = panels[j]
-                
-                if abs(p_a['z_top'] - p_b['z_top']) > 200.0:
-                    continue
-                    
-                v_a = (p_a['end_xy'][0] - p_a['start_xy'][0], p_a['end_xy'][1] - p_a['start_xy'][1])
-                v_b = (p_b['end_xy'][0] - p_b['start_xy'][0], p_b['end_xy'][1] - p_b['start_xy'][1])
-                len_a = math.hypot(*v_a)
-                len_b = math.hypot(*v_b)
-                if len_a > 0 and len_b > 0:
-                    dot = (v_a[0]*v_b[0] + v_a[1]*v_b[1]) / (len_a * len_b)
-                    angle_deg = math.degrees(math.acos(max(-1.0, min(1.0, dot))))
-                    
-                    if 15.0 <= angle_deg <= 165.0 or 195.0 <= angle_deg <= 345.0:
-                        for end_a_is_start in [True, False]:
-                            pt_a = p_a['start_xy_trimmed'] if end_a_is_start else p_a['end_xy_trimmed']
-                            for end_b_is_start in [True, False]:
-                                pt_b = p_b['start_xy_trimmed'] if end_b_is_start else p_b['end_xy_trimmed']
-                                
-                                dist = math.hypot(pt_a[0] - pt_b[0], pt_a[1] - pt_b[1])
-                                if dist <= tol_corner_esquinas:
-                                    if i in union_studs_per_panel and j in union_studs_per_panel:
-                                        stud_a = union_studs_per_panel[i]['left'] if end_a_is_start else union_studs_per_panel[i]['right']
-                                        stud_b = union_studs_per_panel[j]['left'] if end_b_is_start else union_studs_per_panel[j]['right']
-                                        
-                                        if classified.get(stud_a['handle']) != "MONTANTES ESQUINA":
-                                            classified[stud_a['handle']] = "MONTANTES ESQUINA"
-                                            corner_count += 1
-                                        if classified.get(stud_b['handle']) != "MONTANTES ESQUINA":
-                                            classified[stud_b['handle']] = "MONTANTES ESQUINA"
-                                            corner_count += 1
+        # STEP 1.5 & STEP 2: All montantes at start and end of testeros remain classified as MONTANTES UNION
+        union_count = sum(1 for c in classified.values() if c == "MONTANTES UNION")
 
         # Rebuild geometries list and save to EntityGeometry objects
         new_geometries = []
@@ -2116,12 +2032,11 @@ class StructuralProcessor:
             f"  - Paneles formados: {len(panels)}",
             f"  - Placas emparejadas: {len(used_plates)} de {len(plates)}",
             f"  - Montantes procesados: {len(montantes)} (no asignados: {len(unassigned_montantes)})",
+            f"  - Montantes de unión clasificados: {union_count}",
             f"  - Dinteles procesados: {len(dinteles)}",
             f"  - Alfeizares procesados: {len(alfeizares)}",
             f"  - Capialzados procesados: {len(capialzados)}",
             f"  - Cadenetas procesadas: {len(cadenetas)}",
-            f"  - Montantes desclasificados por extremo libre (aislamiento): {demoted_count}",
-            f"  - Montantes promovidos a esquina: {corner_count}",
         ]
 
         # Collect unmatched plates and identify nomenclature causes

@@ -260,6 +260,18 @@ class MainWindow(QMainWindow):
         round_coords_action.triggered.connect(self.round_coordinates)
         tools_menu.addAction(round_coords_action)
 
+        # Solo se muestran "Preprocesar y clasificar (Cadwork)" y "Redondear coordenadas".
+        # El resto de herramientas queda oculto; cambiar a True para reactivarlas.
+        for hidden_action in (
+            unir_dobles_action,
+            merge_action,
+            merge_contrapeados_action,
+            merge_union_action,
+            merge_corner_action,
+            fuse_cotas_action,
+        ):
+            hidden_action.setVisible(False)
+
 
 
 
@@ -680,12 +692,10 @@ class MainWindow(QMainWindow):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
 
-        tol_esquinas, tol_extremo, tol_xy, tol_z, tol_hueco, tol_cota, max_panel_height, isolated_as_pasante = dialog.get_tolerances()
+        tol_xy, tol_z, tol_hueco, tol_cota, max_panel_height, isolated_as_pasante = dialog.get_tolerances()
 
         processor = StructuralProcessor(self.entity_geometries)
         success, report = processor.execute_preprocesar_cadwork(
-            tol_corner_esquinas=tol_esquinas,
-            tol_extremo_fachada=tol_extremo,
             tol_xy_proximity=tol_xy,
             tol_z_plate=tol_z,
             tol_hueco_xy=tol_hueco,

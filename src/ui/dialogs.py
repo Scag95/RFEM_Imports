@@ -190,40 +190,13 @@ class PreprocesarCadworkDialog(QDialog):
 
         instructions = QLabel(
             "Configura las tolerancias geométricas (en milímetros) para el pipeline de Cadwork:\n"
-            "- Las uniones de esquina se detectarán en paneles cruzados en ángulo.\n"
-            "- Los extremos libres desclasifican montantes de unión aislados."
+            "- Todos los montantes al inicio y final de testero se clasifican como montantes de unión."
         )
         instructions.setWordWrap(True)
         instructions.setStyleSheet("margin-bottom: 15px; font-size: 11px; color: #444444; font-weight: bold;")
         layout.addWidget(instructions)
 
         form = QFormLayout()
-
-        # Corner Esquinas Tolerance
-        self.tol_esquinas_spin = QDoubleSpinBox(self)
-        self.tol_esquinas_spin.setRange(0.0, 1000.0)
-        self.tol_esquinas_spin.setSingleStep(10.0)
-        self.tol_esquinas_spin.setValue(150.0)
-        self.tol_esquinas_spin.setSuffix(" mm")
-        form.addRow("Tolerancia de Esquinas:", self.tol_esquinas_spin)
-        
-        tol_esquinas_help = QLabel("Distancia máxima en planta para agrupar y fusionar montantes en esquinas cruzadas (ej. 150 mm representa el espesor del muro).")
-        tol_esquinas_help.setWordWrap(True)
-        tol_esquinas_help.setStyleSheet("color: #666666; font-size: 10px; font-style: italic; margin-bottom: 8px;")
-        form.addRow("", tol_esquinas_help)
-
-        # Facade Ends Isolation Tolerance
-        self.tol_extremo_spin = QDoubleSpinBox(self)
-        self.tol_extremo_spin.setRange(0.0, 1000.0)
-        self.tol_extremo_spin.setSingleStep(10.0)
-        self.tol_extremo_spin.setValue(200.0)
-        self.tol_extremo_spin.setSuffix(" mm")
-        form.addRow("Aislamiento Extremos Fachada:", self.tol_extremo_spin)
-        
-        tol_extremo_help = QLabel("Distancia mínima a otro panel. Si no hay ningún vecino en este radio, el extremo se considera final de fachada y el montante de unión se convierte a montante simple.")
-        tol_extremo_help.setWordWrap(True)
-        tol_extremo_help.setStyleSheet("color: #666666; font-size: 10px; font-style: italic; margin-bottom: 8px;")
-        form.addRow("", tol_extremo_help)
 
         # XY Wall Proximity Tolerance
         self.tol_xy_spin = QDoubleSpinBox(self)
@@ -314,10 +287,8 @@ class PreprocesarCadworkDialog(QDialog):
         button_box.rejected.connect(self.reject)
         layout.addWidget(button_box)
 
-    def get_tolerances(self) -> tuple[float, float, float, float, float, float, float, bool]:
+    def get_tolerances(self) -> tuple[float, float, float, float, float, bool]:
         return (
-            self.tol_esquinas_spin.value(),
-            self.tol_extremo_spin.value(),
             self.tol_xy_spin.value(),
             self.tol_z_spin.value(),
             self.tol_hueco_spin.value(),
