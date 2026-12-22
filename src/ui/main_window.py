@@ -1,7 +1,7 @@
 import os
+import re
 from collections import defaultdict
-from src.core.geometry import corregir_direccion_barras
-from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QAction, QColor
 from PyQt6.QtWidgets import (
     QDialog,
@@ -38,6 +38,104 @@ DXF_INVALID_LAYER_CHAR_REPLACEMENTS = str.maketrans(
     }
 )
 
+PREDEFINED_LAYERS_PALETTE: list[tuple[int, QColor]] = [
+    (1, QColor(255, 63, 63)),      # Rojo
+    (2, QColor(255, 255, 63)),     # Amarillo
+    (3, QColor(63, 255, 63)),      # Verde
+    (4, QColor(63, 255, 255)),     # Cian
+    (5, QColor(63, 63, 255)),      # Azul
+    (6, QColor(255, 63, 255)),     # Magenta
+    (8, QColor(128, 128, 128)),    # Gris oscuro
+    (9, QColor(192, 192, 192)),    # Gris claro
+    (10, QColor(255, 0, 0)),       # Rojo puro
+    (30, QColor(255, 127, 0)),     # Naranja
+    (50, QColor(212, 175, 55)),    # Oro / Amarillo oscuro
+    (70, QColor(127, 255, 0)),     # Verde lima
+    (90, QColor(0, 192, 0)),       # Verde oscuro
+    (110, QColor(0, 255, 127)),    # Verde primavera
+    (130, QColor(0, 192, 192)),    # Cian oscuro
+    (150, QColor(0, 127, 255)),    # Azul claro
+    (170, QColor(0, 0, 128)),      # Azul marino
+    (190, QColor(127, 0, 255)),    # Púrpura
+    (210, QColor(192, 0, 192)),    # Violeta
+    (230, QColor(255, 0, 127)),    # Rosa
+    (14, QColor(150, 75, 0)),      # Marrón
+    (24, QColor(255, 191, 0)),     # Ámbar
+    (34, QColor(128, 128, 0)),     # Oliva
+    (44, QColor(34, 139, 34)),     # Verde bosque
+    (54, QColor(0, 128, 128)),     # Teal
+    (64, QColor(135, 206, 235)),   # Cielo
+    (74, QColor(75, 0, 130)),      # Índigo
+    (84, QColor(238, 130, 238)),   # Violeta claro
+    (104, QColor(46, 204, 113)),   # Esmeralda
+    (124, QColor(52, 152, 219)),   # Azul belice
+    (144, QColor(155, 89, 182)),   # Amatista
+    (164, QColor(241, 196, 15)),   # Girasol
+    (184, QColor(230, 126, 34)),   # Zanahoria
+    (204, QColor(231, 76, 60)),    # Alizarina
+]
+
+PREDEFINED_LAYER_MAP: dict[str, tuple[int, QColor]] = {
+    # DURMIENTES (Verdes)
+    "DURMIENTE (PASANTE)": (90, QColor(0, 192, 0)),           # Verde oscuro
+    "DURMIENTE (NO PASANTE)": (70, QColor(127, 255, 0)),      # Verde lima
+    
+    # TESTEROS (Rojos)
+    "TESTERO (PASANTE)": (10, QColor(255, 0, 0)),             # Rojo puro
+    "TESTERO (NO PASANTE)": (204, QColor(231, 76, 60)),        # Rojo coral / Alizarina
+    
+    # UNION (Púrpuras)
+    "MONTANTES UNION (PASANTE)": (190, QColor(127, 0, 255)),   # Púrpura
+    "MONTANTES UNION (NO PASANTE)": (210, QColor(192, 0, 192)), # Violeta
+    
+    # ESQUINAS (Naranjas/Amarillos)
+    "MONTANTES DE ESQUINA (PASANTE)": (30, QColor(255, 127, 0)), # Naranja
+    "MONTANTES DE ESQUINA (NO PASANTE)": (164, QColor(241, 196, 15)), # Girasol / Amarillo
+    "MONTANTES ESQUINA (PASANTE)": (30, QColor(255, 127, 0)),
+    "MONTANTES ESQUINA (NO PASANTE)": (164, QColor(241, 196, 15)),
+    
+    # SIMPLES / LARGOS (Azules)
+    "MONTANTES SIMPLES (PASANTE)": (150, QColor(0, 127, 255)), # Azul claro
+    "MONTANTES SIMPLES (NO PASANTE)": (170, QColor(0, 0, 128)),  # Azul marino
+    "MONTANTES LARGOS (PASANTE)": (150, QColor(0, 127, 255)),
+    "MONTANTES LARGOS (NO PASANTE)": (170, QColor(0, 0, 128)),
+    
+    # CORTOS (Grises)
+    "MONTANTES CORTOS (PASANTE)": (8, QColor(128, 128, 128)),  # Gris oscuro
+    "MONTANTES CORTOS (NO PASANTE)": (9, QColor(192, 192, 192)), # Gris claro
+    
+    # HUECOS (Verdes/Azules oscuros)
+    "MONTANTES HUECOS (PASANTE)": (54, QColor(0, 128, 128)),   # Teal / Verde azulado
+    "MONTANTES HUECOS (NO PASANTE)": (44, QColor(34, 139, 34)), # Verde bosque
+    "MONTANTES SIMPLES HUECOS (PASANTE)": (54, QColor(0, 128, 128)),
+    "MONTANTES SIMPLES HUECOS (NO PASANTE)": (44, QColor(34, 139, 34)),
+    
+    # DINTELES (Rosas/Crimson)
+    "DINTEL (PASANTE)": (230, QColor(255, 0, 127)),            # Rosa fuerte
+    "DINTEL (NO PASANTE)": (6, QColor(255, 63, 255)),          # Magenta
+    
+    # ALFEIZARES (Cian/Sky)
+    "ALFEIZAR (PASANTE)": (64, QColor(135, 206, 235)),         # Cielo / Azul celeste
+    "ALFEIZAR (NO PASANTE)": (4, QColor(63, 255, 255)),        # Cian
+    
+    # CAPIALZADOS (Violeta / Púrpura)
+    "CAPIALZADO (PASANTE)": (190, QColor(127, 0, 255)),        # Púrpura
+    "CAPIALZADO (NO PASANTE)": (210, QColor(192, 0, 192)),     # Violeta
+    
+    # COTAS DE NIVEL (Oro/Magenta)
+    "LINEA COTA DE NIVEL (PASANTE)": (24, QColor(255, 191, 0)), # Ámbar / Oro
+    "LINEA COTA DE NIVEL (NO PASANTE)": (84, QColor(238, 130, 238)), # Violeta claro
+    
+    # CADENETAS (Ámbar / Naranja / Oro)
+    "CADENETA (PASANTE)": (24, QColor(255, 191, 0)),           # Ámbar
+    "CADENETA (NO PASANTE)": (184, QColor(230, 126, 34)),      # Naranja zanahoria
+    "CADENETA": (24, QColor(255, 191, 0)),
+    
+    # PETOS (Marrones)
+    "LISTON PETOS": (14, QColor(150, 75, 0)),                  # Marrón
+    "TESTERO (PETOS)": (14, QColor(150, 75, 0)),
+}
+
 
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
@@ -52,6 +150,8 @@ class MainWindow(QMainWindow):
         self.merge_z_drop = 125.0
         self.merge_union_tol = 100.0
         self.merge_esquina_tol = 145.0
+        self.merge_dobles_montantes_tol = 90.0
+        self.dxf_scale_factor = 1.0
         
         self.layer_list = QListWidget()
         self.layer_list.setMinimumWidth(320)
@@ -88,10 +188,6 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self.statusBar().showMessage("Listo")
         self._create_menu()
-        QTimer.singleShot(0, self._initialize_viewer)
-
-    def _initialize_viewer(self) -> None:
-        self._ensure_viewer()
 
     def _ensure_viewer(self):
         if self.viewer is not None:
@@ -119,10 +215,14 @@ class MainWindow(QMainWindow):
         file_menu.addAction(exit_action)
 
         tools_menu = self.menuBar().addMenu("Herramientas")
-        correct_bars_action = QAction("Corregir dirección barras", self)
-        correct_bars_action.triggered.connect(self.correct_bars_direction)
-        tools_menu.addAction(correct_bars_action)
 
+        preprocesar_cadwork_action = QAction("Preprocesar y clasificar (Cadwork)", self)
+        preprocesar_cadwork_action.triggered.connect(self.preprocesar_cadwork)
+        tools_menu.addAction(preprocesar_cadwork_action)
+
+        unir_dobles_action = QAction("Unir dobles montantes", self)
+        unir_dobles_action.triggered.connect(self.unir_dobles_montantes)
+        tools_menu.addAction(unir_dobles_action)
 
         # remove_layer_action = QAction("Eliminar capa", self)
         # remove_layer_action.triggered.connect(self.open_delete_layer_dialog)
@@ -140,6 +240,10 @@ class MainWindow(QMainWindow):
         merge_action.triggered.connect(self.merge_durmientes_testeros)
         tools_menu.addAction(merge_action)
 
+        merge_contrapeados_action = QAction("Unir durmientes y testeros (Contrapeados)", self)
+        merge_contrapeados_action.triggered.connect(self.merge_durmientes_testeros_contrapeados)
+        tools_menu.addAction(merge_contrapeados_action)
+
         merge_union_action = QAction("Unir montantes union", self)
         merge_union_action.triggered.connect(self.merge_montantes_union)
         tools_menu.addAction(merge_union_action)
@@ -148,17 +252,74 @@ class MainWindow(QMainWindow):
         merge_corner_action.triggered.connect(self.merge_montantes_esquinas)
         tools_menu.addAction(merge_corner_action)
 
+        fuse_cotas_action = QAction("Generar líneas de sobrecarga", self)
+        fuse_cotas_action.triggered.connect(self.generate_level_lines)
+        tools_menu.addAction(fuse_cotas_action)
+
+        round_coords_action = QAction("Redondear coordenadas", self)
+        round_coords_action.triggered.connect(self.round_coordinates)
+        tools_menu.addAction(round_coords_action)
+
+        # Solo se muestran "Preprocesar y clasificar (Cadwork)" y "Redondear coordenadas".
+        # El resto de herramientas queda oculto; cambiar a True para reactivarlas.
+        for hidden_action in (
+            unir_dobles_action,
+            merge_action,
+            merge_contrapeados_action,
+            merge_union_action,
+            merge_corner_action,
+            fuse_cotas_action,
+        ):
+            hidden_action.setVisible(False)
 
 
 
 
+
+
+    def _normalize_layer_for_predefined(self, layer_name: str) -> str:
+        upper = layer_name.upper().strip()
+        if upper in PREDEFINED_LAYER_MAP:
+            return upper
+        # Try stripping panel id: "TIPO_PANEL (SUFFIX)" -> "TIPO (SUFFIX)"
+        m = re.match(r"^(.*?)(?:_[^\s(]+)?(\s*\([^)]+\))?$", upper)
+        if m:
+            base = m.group(1).strip()
+            suffix = m.group(2) if m.group(2) else ""
+            candidate = (base + suffix).strip()
+            if candidate in PREDEFINED_LAYER_MAP:
+                return candidate
+            if not suffix:
+                if f"{base} (PASANTE)" in PREDEFINED_LAYER_MAP:
+                    return f"{base} (PASANTE)"
+                if base == "MONTANTE" and "MONTANTES SIMPLES (PASANTE)" in PREDEFINED_LAYER_MAP:
+                    return "MONTANTES SIMPLES (PASANTE)"
+        return upper
 
     def _build_layer_colors(self, layers: list[str]) -> dict[str, QColor]:
         colors: dict[str, QColor] = {}
         for i, layer in enumerate(sorted(layers)):
-            hue = int((i * 137.5) % 360)
-            colors[layer] = QColor.fromHsv(hue, 210, 230)
+            norm = self._normalize_layer_for_predefined(layer)
+            if norm in PREDEFINED_LAYER_MAP:
+                _, qcolor = PREDEFINED_LAYER_MAP[norm]
+                colors[layer] = qcolor
+            else:
+                _, qcolor = PREDEFINED_LAYERS_PALETTE[i % len(PREDEFINED_LAYERS_PALETTE)]
+                colors[layer] = qcolor
         return colors
+
+    def _get_layer_aci(self, layer_name: str, layers: list[str]) -> int:
+        norm = self._normalize_layer_for_predefined(layer_name)
+        if norm in PREDEFINED_LAYER_MAP:
+            aci, _ = PREDEFINED_LAYER_MAP[norm]
+            return aci
+        
+        sorted_layers = sorted(layers)
+        if layer_name in sorted_layers:
+            idx = sorted_layers.index(layer_name)
+            aci, _ = PREDEFINED_LAYERS_PALETTE[idx % len(PREDEFINED_LAYERS_PALETTE)]
+            return aci
+        return 7
 
     def _sanitize_layer_name(self, layer_name: str) -> str:
         sanitized = layer_name.translate(DXF_INVALID_LAYER_CHAR_REPLACEMENTS)
@@ -251,6 +412,79 @@ class MainWindow(QMainWindow):
 
         ResultTextDialog(title="Resultado: unir montantes union", text=report, parent=self).exec()
 
+    def unir_dobles_montantes(self) -> None:
+        from src.domain.structural_processor import StructuralProcessor
+        from src.ui.dialogs import ResultTextDialog
+
+        if not self.entity_geometries:
+            QMessageBox.information(
+                self,
+                "Unir dobles montantes",
+                "Carga primero un archivo DXF con geometria.",
+            )
+            return
+
+        distance_threshold, ok = QInputDialog.getDouble(
+            self,
+            "Unir dobles montantes",
+            "Distancia máxima al montante hueco (mm):",
+            self.merge_dobles_montantes_tol,
+            0.001,
+            10000.0,
+            2,
+        )
+        if not ok:
+            return
+        self.merge_dobles_montantes_tol = distance_threshold
+
+        processor = StructuralProcessor(self.entity_geometries)
+        success, report = processor.execute_unir_dobles_montantes(distance_threshold)
+
+        if not success:
+            QMessageBox.information(self, "Unir dobles montantes", report)
+            return
+
+        self.entity_geometries = processor.get_geometries()
+        self._refresh_from_entity_geometries()
+
+        ResultTextDialog(title="Resultado: unir dobles montantes", text=report, parent=self).exec()
+
+    def round_coordinates(self) -> None:
+        from src.domain.structural_processor import StructuralProcessor
+        from src.ui.dialogs import ResultTextDialog
+
+        if not self.entity_geometries:
+            QMessageBox.information(
+                self,
+                "Redondear coordenadas",
+                "Carga primero un archivo DXF con geometria.",
+            )
+            return
+
+        decimals, ok = QInputDialog.getInt(
+            self,
+            "Redondear coordenadas",
+            "Número de decimales:",
+            0,
+            0,
+            6,
+            1,
+        )
+        if not ok:
+            return
+
+        processor = StructuralProcessor(self.entity_geometries)
+        success, report = processor.execute_round_coordinates(decimals)
+
+        if not success:
+            QMessageBox.information(self, "Redondear coordenadas", report)
+            return
+
+        self.entity_geometries = processor.get_geometries()
+        self._refresh_from_entity_geometries()
+
+        ResultTextDialog(title="Resultado: redondear coordenadas", text=report, parent=self).exec()
+
     def merge_montantes_esquinas(self) -> None:
         from src.domain.structural_processor import StructuralProcessor
         from src.ui.dialogs import ResultTextDialog
@@ -324,28 +558,67 @@ class MainWindow(QMainWindow):
         self._refresh_from_entity_geometries()
 
         ResultTextDialog(title="Resultado: unir durmientes y testeros", text=report, parent=self).exec()
-        
-    def correct_bars_direction(self) -> None:
-        from src.core.geometry import corregir_direccion_barras
+
+    def merge_durmientes_testeros_contrapeados(self) -> None:
+        from src.domain.structural_processor import StructuralProcessor
         from src.ui.dialogs import ResultTextDialog
 
         if not self.entity_geometries:
             QMessageBox.information(
                 self,
-                "Corregir dirección barras",
+                "Unir durmientes y testeros (Contrapeados)",
                 "Carga primero un archivo DXF con geometria.",
             )
             return
 
-        self.entity_geometries, corrected_count = corregir_direccion_barras(
-            self.entity_geometries,
-            tolerance_z=0.1
+        z_drop, ok = QInputDialog.getDouble(
+            self,
+            "Unir durmientes y testeros (Contrapeados)",
+            "Distancia vertical maxima (Z):",
+            self.merge_z_drop,
+            0.001,
+            1000000.0,
+            3,
         )
+        if not ok:
+            return
+        self.merge_z_drop = z_drop
+
+        processor = StructuralProcessor(self.entity_geometries)
+        success, report = processor.execute_merge_durmientes_testeros_contrapeados(z_drop)
         
+        if not success:
+            QMessageBox.information(self, "Unir durmientes y testeros (Contrapeados)", report)
+            return
+
+        self.entity_geometries = processor.get_geometries()
         self._refresh_from_entity_geometries()
 
-        report = f"Se corrigieron {corrected_count} barras horizontales a sentido antihorario."
-        ResultTextDialog(title="Resultado: corregir dirección barras", text=report, parent=self).exec()
+        ResultTextDialog(title="Resultado: unir durmientes y testeros (contrapeados)", text=report, parent=self).exec()
+
+    def generate_level_lines(self) -> None:
+        from src.domain.structural_processor import StructuralProcessor
+        from src.ui.dialogs import ResultTextDialog
+
+        if not self.entity_geometries:
+            QMessageBox.information(
+                self,
+                "Generar líneas de sobrecarga",
+                "Carga primero un archivo DXF con geometria.",
+            )
+            return
+
+        processor = StructuralProcessor(self.entity_geometries)
+        success, report = processor.generate_level_lines()
+        
+        if not success:
+            QMessageBox.information(self, "Generar líneas de sobrecarga", report)
+            return
+
+        self.entity_geometries = processor.get_geometries()
+        self._refresh_from_entity_geometries()
+
+        ResultTextDialog(title="Resultado: generar líneas de sobrecarga", text=report, parent=self).exec()
         
     def detect_montantes_durmientes(self) -> None:
         from src.domain.structural_processor import StructuralProcessor
@@ -403,6 +676,59 @@ class MainWindow(QMainWindow):
             parent=self,
         ).exec()
 
+    def preprocesar_cadwork(self) -> None:
+        from src.domain.structural_processor import StructuralProcessor
+        from src.ui.dialogs import PreprocesarCadworkDialog, ResultTextDialog
+
+        if not self.entity_geometries:
+            QMessageBox.information(
+                self,
+                "Preprocesar y clasificar (Cadwork)",
+                "Carga primero un archivo DXF con geometria.",
+            )
+            return
+
+        dialog = PreprocesarCadworkDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        tol_xy, tol_z, tol_hueco, tol_cota, max_panel_height, isolated_as_pasante = dialog.get_tolerances()
+
+        processor = StructuralProcessor(self.entity_geometries)
+        success, report = processor.execute_preprocesar_cadwork(
+            tol_xy_proximity=tol_xy,
+            tol_z_plate=tol_z,
+            tol_hueco_xy=tol_hueco,
+            tol_cota_nivel=tol_cota,
+            default_isolated_as_pasante=isolated_as_pasante,
+            max_panel_height=max_panel_height,
+        )
+
+        if not success:
+            QMessageBox.warning(
+                self,
+                "Preprocesar y clasificar (Cadwork)",
+                f"Error durante el preprocesamiento:\n\n{report}",
+            )
+            return
+
+        self.entity_geometries = processor.get_geometries()
+        self._refresh_from_entity_geometries()
+
+        if "ADVERTENCIA: PLACAS SIN EMPAREJAR" in report:
+            QMessageBox.warning(
+                self,
+                "Advertencia de nomenclatura en paneles",
+                "Se han detectado placas sin emparejar debido a problemas de nomenclatura en el archivo original.\n\n"
+                "El archivo debe venir correctamente nombrado desde Cadwork (revisa la ventana de informe a continuación para ver los paneles afectados).",
+            )
+
+        ResultTextDialog(
+            title="Preprocesamiento Cadwork finalizado",
+            text=report,
+            parent=self,
+        ).exec()
+
     def save_dxf_file(self) -> None:
         from ezdxf import new
 
@@ -415,14 +741,19 @@ class MainWindow(QMainWindow):
             return
 
         default_name = "resultado_uniones.dxf"
+        default_dir = os.path.dirname(self.current_file_path) if self.current_file_path else ""
         if self.current_file_path.lower().endswith(".dxf"):
             base = os.path.splitext(os.path.basename(self.current_file_path))[0]
-            default_name = f"{base}_editado.dxf"
+            filename = f"{base}_editado.dxf"
+        else:
+            filename = default_name
+
+        initial_path = os.path.join(default_dir, filename) if default_dir else filename
 
         file_path, _ = QFileDialog.getSaveFileName(
             self,
             "Guardar archivo DXF",
-            default_name,
+            initial_path,
             "DXF Files (*.dxf);;All Files (*)",
         )
         if not file_path:
@@ -434,30 +765,42 @@ class MainWindow(QMainWindow):
         try:
             layer_names = sorted({entity.layer for entity in self.entity_geometries})
             safe_layer_map, adjusted_names = self._build_safe_layer_map(layer_names)
-            if adjusted_names:
-                for entity in self.entity_geometries:
-                    entity.layer = safe_layer_map[entity.layer]
-                self._refresh_from_entity_geometries()
+
+            # Determinar nombre de capa efectivo sin mutar en memoria todavía
+            effective_layer = {
+                entity.handle: safe_layer_map[entity.layer] if adjusted_names else entity.layer
+                for entity in self.entity_geometries
+            }
 
             doc = new("R2010")
             msp = doc.modelspace()
 
             existing_layers = {layer.dxf.name for layer in doc.layers}
             for entity in self.entity_geometries:
-                if entity.layer not in existing_layers:
-                    doc.layers.new(name=entity.layer)
-                    existing_layers.add(entity.layer)
+                lname = effective_layer[entity.handle]
+                if lname not in existing_layers:
+                    aci = self._get_layer_aci(entity.layer, layer_names)
+                    doc.layers.new(name=lname, dxfattribs={"color": aci})
+                    existing_layers.add(lname)
 
+            scale_down = getattr(self, "dxf_scale_factor", 1.0)
             for entity in self.entity_geometries:
+                lname = effective_layer[entity.handle]
                 for x1, y1, z1, x2, y2, z2 in entity.segments:
                     msp.add_line(
-                        (float(x1), float(y1), float(z1)),
-                        (float(x2), float(y2), float(z2)),
-                        dxfattribs={"layer": entity.layer},
+                        (float(x1 / scale_down), float(y1 / scale_down), float(z1 / scale_down)),
+                        (float(x2 / scale_down), float(y2 / scale_down), float(z2 / scale_down)),
+                        dxfattribs={"layer": lname},
                     )
 
             doc.saveas(file_path)
+
+            # Mutar en memoria solo tras escritura exitosa
+            self.current_file_path = file_path
             if adjusted_names:
+                for entity in self.entity_geometries:
+                    entity.layer = effective_layer[entity.handle]
+                self._refresh_from_entity_geometries()
                 self.statusBar().showMessage(
                     f"DXF guardado: {file_path} | Se ajustaron nombres de capa para DXF"
                 )
@@ -473,10 +816,12 @@ class MainWindow(QMainWindow):
     def load_dxf_file(self) -> None:
         from ezdxf import readfile
 
+        start_dir = os.path.dirname(self.current_file_path) if self.current_file_path else ""
+
         file_path, _ = QFileDialog.getOpenFileName(
             self,
             "Seleccionar archivo DXF",
-            "",
+            start_dir,
             "DXF Files (*.dxf);;All Files (*)",
         )
         if not file_path:
@@ -500,8 +845,40 @@ class MainWindow(QMainWindow):
 
             self.layer_counts = dict(layer_counts)
             self.current_file_path = file_path
-            self.entity_geometries = entity_geometries
-            segments = flatten_segments_for_viewer(entity_geometries)
+            
+            # Auto-detect unit scaling (meters vs millimeters)
+            max_coord = 0.0
+            for entity in entity_geometries:
+                for seg in entity.segments:
+                    max_coord = max(max_coord, abs(seg[0]), abs(seg[1]), abs(seg[2]), abs(seg[3]), abs(seg[4]), abs(seg[5]))
+            
+            self.dxf_scale_factor = 1.0
+            if max_coord < 50.0:
+                self.dxf_scale_factor = 1000.0  # meters -> millimeters
+            elif max_coord < 500.0:
+                self.dxf_scale_factor = 10.0    # centimeters -> millimeters
+                
+            if self.dxf_scale_factor != 1.0:
+                scaled_geometries = []
+                for entity in entity_geometries:
+                    scaled_segs = [
+                        (
+                            x1 * self.dxf_scale_factor,
+                            y1 * self.dxf_scale_factor,
+                            z1 * self.dxf_scale_factor,
+                            x2 * self.dxf_scale_factor,
+                            y2 * self.dxf_scale_factor,
+                            z2 * self.dxf_scale_factor
+                        )
+                        for x1, y1, z1, x2, y2, z2 in entity.segments
+                    ]
+                    entity.segments = scaled_segs
+                    scaled_geometries.append(entity)
+                self.entity_geometries = scaled_geometries
+            else:
+                self.entity_geometries = entity_geometries
+
+            segments = flatten_segments_for_viewer(self.entity_geometries)
             layer_colors = self._build_layer_colors(list(layer_counts.keys()))
             self._ensure_viewer().draw_segments(segments, layer_colors)
 
