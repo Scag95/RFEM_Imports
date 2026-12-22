@@ -476,6 +476,30 @@ class StructuralProcessor:
             best_z = hz
         return best_z
 
+    @staticmethod
+    def _montante_touches_horizontal(
+        m: dict, h: dict, tol_xy: float = 1.0, tol_z: float = 1.0, span_tol: float = 50.0
+    ) -> bool:
+        """True si el montante toca el elemento horizontal (dintel/alfeizar) ya ajustado.
+
+        Toca si un extremo del horizontal cae sobre el eje del montante dentro de su
+        rango Z (jamba), o si un extremo del montante apoya en la cota del horizontal
+        dentro de su tramo en planta (montante corto sobre/bajo el hueco).
+        """
+        mx = (m['start'][0] + m['end'][0]) / 2.0
+        my = (m['start'][1] + m['end'][1]) / 2.0
+        mz_min = min(m['start'][2], m['end'][2])
+        mz_max = max(m['start'][2], m['end'][2])
+        hz = h['start'][2]
+        if mz_min - tol_z <= hz <= mz_max + tol_z:
+            for key in ('start', 'end'):
+                if math.hypot(h[key][0] - mx, h[key][1] - my) <= tol_xy:
+                    return True
+        if abs(mz_min - hz) <= tol_z or abs(mz_max - hz) <= tol_z:
+            if point_to_segment_distance_xy(mx, my, h['start'][0], h['start'][1], h['end'][0], h['end'][1]) <= span_tol:
+                return True
+        return False
+
     def _cluster_z_levels(self, values: list[float], tol_z: float) -> list[float]:
         if not values:
             return []
@@ -1887,6 +1911,17 @@ class StructuralProcessor:
                 z_high = self._nearest_horizontal_z(mx, my, hi[2], horizontals, below=False, max_gap=float('inf'))
                 lo[2] = z_low if z_low is not None else z_bottom
                 hi[2] = z_high if z_high is not None else z_top
+
+            # Any montante that touches a dintel or alfeizar (after snapping) frames an
+            # opening, so it is a MONTANTE HUECO: full-height jambs, short jack studs and
+            # cripples alike. Union studs keep their class (they define the panel joints).
+            openings = panel_dinteles + panel_alfeizares
+            if openings:
+                for m in associated:
+                    if classified.get(m['handle']) == "MONTANTES UNION":
+                        continue
+                    if any(self._montante_touches_horizontal(m, h) for h in openings):
+                        classified[m['handle']] = "MONTANTES HUECOS"
 
         # STEP 1.5 & STEP 2: All montantes at start and end of testeros remain classified as MONTANTES UNION
         union_count = sum(1 for c in classified.values() if c == "MONTANTES UNION")
